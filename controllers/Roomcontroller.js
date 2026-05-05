@@ -97,7 +97,7 @@ const checkAvailability = asyncHandler(async (req, res) => {
   // Find overlapping bookings
   const conflictingBooking = await Booking.findOne({
     room: req.params.id,
-    status: { $in: ['confirmed', 'checked_in', 'pending'] },
+    status: { $in: ['confirmed', 'checked_in'] },
     $or: [
       { checkIn: { $lt: checkOutDate }, checkOut: { $gt: checkInDate } },
     ],

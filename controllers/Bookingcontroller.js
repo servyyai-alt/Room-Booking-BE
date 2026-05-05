@@ -12,7 +12,7 @@ const calcNights = (checkIn, checkOut) => {
 const hasDateConflict = async (roomId, checkIn, checkOut, excludeBookingId = null) => {
   const query = {
     room: roomId,
-    status: { $in: ['confirmed', 'checked_in', 'pending'] },
+    status: { $in: ['confirmed', 'checked_in'] },
     $or: [{ checkIn: { $lt: new Date(checkOut) }, checkOut: { $gt: new Date(checkIn) } }],
   };
   if (excludeBookingId) query._id = { $ne: excludeBookingId };
@@ -83,7 +83,7 @@ const createBooking = asyncHandler(async (req, res) => {
 
   res.status(201).json({
     success: true,
-    message: 'Booking created successfully',
+    message: 'Booking created. Complete payment to confirm your room for the selected dates.',
     booking: populatedBooking,
   });
 });

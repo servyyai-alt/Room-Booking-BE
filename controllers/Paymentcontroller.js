@@ -1,6 +1,56 @@
 const asyncHandler = require('express-async-handler');
 const Booking = require('../models/Booking');
 
+const hasConfirmationConflict = async (booking) => Booking.findOne({
+  room: booking.room,
+  status: { $in: ['confirmed', 'checked_in'] },
+  _id: { $ne: booking._id },
+  checkIn: { $lt: booking.checkOut },
+  checkOut: { $gt: booking.checkIn },
+});
+
+const ensureBookingCanBePaid = async (booking, userId, res) => {
+  if (!booking) {
+    res.status(404);
+    throw new Error('Booking not found');
+  }
+
+  if (booking.user.toString() !== userId.toString()) {
+    res.status(403);
+    throw new Error('Not authorized');
+  }
+
+  if (['cancelled', 'refunded', 'checked_out'].includes(booking.status)) {
+    res.status(400);
+    throw new Error(`This booking cannot be paid because it is ${booking.status}`);
+  }
+
+  if (booking.payment?.status === 'paid') {
+    res.status(400);
+    throw new Error('Payment has already been completed for this booking');
+  }
+};
+
+const confirmBookingAfterPayment = async (booking, paymentDetails, res) => {
+  const conflict = await hasConfirmationConflict(booking);
+
+  if (conflict) {
+    booking.payment = {
+      ...booking.payment,
+      method: paymentDetails.method,
+      status: 'failed',
+    };
+    await booking.save();
+
+    res.status(409);
+    throw new Error('The room is no longer available for the selected dates. Payment cannot be applied to this booking.');
+  }
+
+  booking.status = 'confirmed';
+  booking.payment = paymentDetails;
+  await booking.save();
+};
+
 // ─── STRIPE ───────────────────────────────────────────────────────────────────
 
 // @desc    Create Stripe payment intent
@@ -11,15 +61,7 @@ const createStripePaymentIntent = asyncHandler(async (req, res) => {
   const { bookingId } = req.body;
 
   const booking = await Booking.findById(bookingId).populate('room', 'name');
-  if (!booking) {
-    res.status(404);
-    throw new Error('Booking not found');
-  }
-
-  if (booking.user.toString() !== req.user._id.toString()) {
-    res.status(403);
-    throw new Error('Not authorized');
-  }
+  await ensureBookingCanBePaid(booking, req.user._id, res);
 
   const paymentIntent = await stripe.paymentIntents.create({
     amount: Math.round(booking.pricing.total * 100), // in paise/cents
@@ -47,15 +89,7 @@ const confirmStripePayment = asyncHandler(async (req, res) => {
   }
 
   const booking = await Booking.findById(bookingId);
-  if (!booking) {
-    res.status(404);
-    throw new Error('Booking not found');
-  }
-
-  if (booking.user.toString() !== req.user._id.toString()) {
-    res.status(403);
-    throw new Error('Not authorized');
-  }
+  await ensureBookingCanBePaid(booking, req.user._id, res);
 
   const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
   const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId);
@@ -75,14 +109,12 @@ const confirmStripePayment = asyncHandler(async (req, res) => {
     throw new Error('Stripe payment amount is lower than booking total');
   }
 
-  booking.status = 'confirmed';
-  booking.payment = {
+  await confirmBookingAfterPayment(booking, {
     method: 'stripe',
     status: 'paid',
     transactionId: paymentIntentId,
     paidAt: new Date(),
-  };
-  await booking.save();
+  }, res);
 
   res.json({ success: true, message: 'Payment confirmed. Booking is now confirmed!', booking });
 });
@@ -101,10 +133,7 @@ const createRazorpayOrder = asyncHandler(async (req, res) => {
 
   const { bookingId } = req.body;
   const booking = await Booking.findById(bookingId);
-  if (!booking) {
-    res.status(404);
-    throw new Error('Booking not found');
-  }
+  await ensureBookingCanBePaid(booking, req.user._id, res);
 
   const order = await razorpay.orders.create({
     amount: Math.round(booking.pricing.total * 100),
@@ -141,19 +170,14 @@ const verifyRazorpayPayment = asyncHandler(async (req, res) => {
   }
 
   const booking = await Booking.findById(bookingId);
-  if (!booking) {
-    res.status(404);
-    throw new Error('Booking not found');
-  }
+  await ensureBookingCanBePaid(booking, req.user._id, res);
 
-  booking.status = 'confirmed';
-  booking.payment = {
+  await confirmBookingAfterPayment(booking, {
     method: 'razorpay',
     status: 'paid',
     transactionId: razorpay_payment_id,
     paidAt: new Date(),
-  };
-  await booking.save();
+  }, res);
 
   res.json({ success: true, message: 'Payment verified. Booking confirmed!', booking });
 });
